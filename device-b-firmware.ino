@@ -13,15 +13,32 @@
 #include <Fonts/FreeMono9pt7b.h>
 #include <string.h>
 
-#define BUILD_VERSION "DEVICE_B_WD_HAPTIC_ALARMS_V2_GUARDED_NO_OTA"
+#define BUILD_VERSION "WD_PD_PINS_SPI_11_12_HAPTICS_4_2_21_V1"
 
+// ESP32-S3 salvaged from the Pocket Device: keep its existing physical wires.
+// The display-control pins below match the Pocket Device firmware exactly.
 #define CS 10
 #define DC 9
 #define RST 8
 #define BUSY 7
-#define PWR_PIN 21
+#define EPD_MOSI 11   // display DIN; SPI controller data-out
+#define EPD_SCK 12    // display CLK; SPI controller clock
+
+// Existing PD button, wired from GPIO14 to GND, active LOW.
 #define REFRESH_BUTTON 14
-#define HAPTIC_PIN 42  // active-high haptic module / MOSFET gate
+
+// No external panel power-switch GPIO was used by the PD sketch; its e-paper
+// VCC was wired directly to 3V3. -1 DISABLES the WD's old GPIO21 power gate.
+// NOTE: some 7.5-inch HAT revisions require a separate PWR/enable connection.
+// This macro is only correct for directly-powered panel-driver wiring.
+#define PWR_PIN (-1)
+
+// Keep all three PD haptic drive outputs. Any unused output may be left unconnected.
+// These are active-high logic signals for existing MOSFET gates / haptic modules,
+// NOT pins intended to source motor current directly.
+#define HAPTIC_X 4
+#define HAPTIC_Y 2
+#define HAPTIC_Z 21
 
 GxEPD2_3C<GxEPD2_750c_Z08, GxEPD2_750c_Z08::HEIGHT> display(
   GxEPD2_750c_Z08(CS, DC, RST, BUSY)
@@ -276,15 +293,18 @@ bool waitForDisplay() {
 }
 
 void displayWake() {
-  pinMode(PWR_PIN, OUTPUT);
-  digitalWrite(PWR_PIN, HIGH);
+  // The salvaged PD wiring does not have a controllable EPD supply switch.
+  if (PWR_PIN >= 0) {
+    pinMode(PWR_PIN, OUTPUT);
+    digitalWrite(PWR_PIN, HIGH);
+  }
   delay(displayPowerSettleMs);
 }
 
 void displaySleep() {
   display.hibernate();
   delay(500);
-  digitalWrite(PWR_PIN, LOW);
+  if (PWR_PIN >= 0) digitalWrite(PWR_PIN, LOW);
   displayQuietUntil = millis() + displaySettleMs;
 }
 
@@ -340,7 +360,12 @@ void parseWallEvents(JsonArray arr) {
 }
 
 void setHaptic(bool on) {
-  digitalWrite(HAPTIC_PIN, on ? HIGH : LOW);
+  // Replicate the PD firmware: one active-high command drives all available
+  // haptic input wires. An unused wire may be left disconnected.
+  const uint8_t level = on ? HIGH : LOW;
+  digitalWrite(HAPTIC_X, level);
+  digitalWrite(HAPTIC_Y, level);
+  digitalWrite(HAPTIC_Z, level);
 }
 
 void runHapticPattern(const WallEvent &ev) {
@@ -1592,15 +1617,30 @@ void setup() {
   Serial.begin(115200);
   delay(400);
   Serial.println();
-  Serial.println("BOOT: DEVICE_B_WD_HAPTIC_ALARMS_V2_GUARDED_NO_OTA");
+  Serial.print("BOOT: "); Serial.println(BUILD_VERSION);
   ensureScribbleBuffers();
   printMemoryDiagnostics("boot");
 
-  pinMode(PWR_PIN, OUTPUT);
-  digitalWrite(PWR_PIN, LOW);
-  pinMode(HAPTIC_PIN, OUTPUT);
-  digitalWrite(HAPTIC_PIN, LOW);
+  // Initialise output levels before enabling any haptic power drivers.
+  if (PWR_PIN >= 0) {
+    pinMode(PWR_PIN, OUTPUT);
+    digitalWrite(PWR_PIN, LOW);
+  }
+  pinMode(HAPTIC_X, OUTPUT);
+  pinMode(HAPTIC_Y, OUTPUT);
+  pinMode(HAPTIC_Z, OUTPUT);
+  setHaptic(false);
   pinMode(REFRESH_BUTTON, INPUT_PULLUP);
+
+  // GxEPD2 receives CS/DC/RST/BUSY in its constructor, but clock and data
+  // come from the SPI bus. Initialise them explicitly as in the PD firmware.
+  // ESP32-S3 variant defaults are often already 12/11, but not guaranteed.
+  SPI.begin(EPD_SCK, -1, EPD_MOSI, CS);
+  Serial.printf("WD SPI SCK=%d MOSI=%d CS=%d DC=%d RST=%d BUSY=%d\n",
+                EPD_SCK, EPD_MOSI, CS, DC, RST, BUSY);
+  Serial.printf("WD refresh GPIO=%d, haptics GPIOs=%d/%d/%d, power switch %s\n",
+                REFRESH_BUTTON, HAPTIC_X, HAPTIC_Y, HAPTIC_Z,
+                PWR_PIN >= 0 ? "enabled" : "absent (direct 3V3)");
 
   // Local server is started regardless of relay success so diagnostics are available.
   connectPreferredOrFallback();
