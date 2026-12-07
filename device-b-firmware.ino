@@ -1,64 +1,116 @@
 /*
-  ESP32-S3 wall display-only diagnostic (NO Wi-Fi, relay or haptics).
-  Only run with a verified electrically compatible 7.5-inch tri-colour driver HAT.
-  Do not attach the 7.5-inch raw panel to the 2.13-inch HAT until compatibility
-  of the FPC connections and panel driving circuitry has been established.
+  WD ESP32-S3 PASSIVE GPIO DIAGNOSTIC V1
 
-  Wiring from salvaged PD ESP32-S3 board:
-    BUSY=7, RST=8, DC=9, CS=10, DIN/MOSI=11, CLK/SCK=12.
-    GPIO14 button not needed. GPIO4/2/21 haptics untouched.
-  This test assumes the HAT requires NO separate PWR enable signal.
-  If the 7.5-inch HAT needs a dedicated PWR pin, connect/configure that
-  separately, not through an existing haptic output.
+  Tests suspected shorts on the former Pocket Device / Wall Device display wires.
+  This firmware NEVER drives the probed GPIOs as outputs, NEVER issues SPI
+  transactions, and NEVER attempts to power or refresh the e-paper panel.
+
+  For the most interpretable results:
+    1. Power off the ESP32-S3 completely.
+    2. Disconnect the eight-wire plug from the e-paper HAT/driver board.
+       Keep the wiring soldered to the ESP32 if that is where a short is suspected.
+    3. Reconnect USB power and open the serial monitor at 115200 baud.
+    4. Keep the GPIO14 refresh button released during the test.
+
+  The diagnostics use ONLY weak internal pulls (~tens of kohms). Results are
+  indicative, not a reliable confirmation of solder shorts. Confirm suspected
+  pairs with a multimeter in resistance/continuity mode with power REMOVED.
+
+  GPIOs 7-12 are WD display pins; GPIO13/14 are nearby ESP32-S3 pads.
+  GPIO14 also has a button attached; pressed would legitimately read LOW.
 */
-#include <SPI.h>
-#include <GxEPD2_3C.h>
 
-constexpr int PIN_BUSY = 7;
-constexpr int PIN_RST  = 8;
-constexpr int PIN_DC   = 9;
-constexpr int PIN_CS   = 10;
-constexpr int PIN_MOSI = 11;
-constexpr int PIN_SCK  = 12;
+#include <Arduino.h>
 
-GxEPD2_3C<GxEPD2_750c_Z08, GxEPD2_750c_Z08::HEIGHT> display(
-    GxEPD2_750c_Z08(PIN_CS, PIN_DC, PIN_RST, PIN_BUSY));
+constexpr uint8_t kPins[] = {7, 8, 9, 10, 11, 12, 13, 14};
+constexpr size_t kCount = sizeof(kPins) / sizeof(kPins[0]);
+
+void neutralise() {
+  for (size_t i = 0; i < kCount; ++i) pinMode(kPins[i], INPUT);
+  delay(15);
+}
+
+uint8_t stableRead(uint8_t p) {
+  int high = 0;
+  for (int i = 0; i < 15; ++i) {
+    high += (digitalRead(p) == HIGH);
+    delay(1);
+  }
+  return (high >= 8) ? 1 : 0;
+}
+
+void singlePinTest() {
+  Serial.println("\nSINGLE-PIN WEAK PULL TEST (UP / DOWN):");
+  Serial.println("  UP=1 DOWN=0 means weak pulls can control the input;");
+  Serial.println("  UP=0 DOWN=0 suggests a low bias (not necessarily a short);");
+  Serial.println("  UP=1 DOWN=1 suggests a high bias (not necessarily a short).");
+  for (size_t i = 0; i < kCount; ++i) {
+    const uint8_t p = kPins[i];
+    neutralise();
+    pinMode(p, INPUT_PULLUP);
+    delay(20);
+    const uint8_t u = stableRead(p);
+    neutralise();
+    pinMode(p, INPUT_PULLDOWN);
+    delay(20);
+    const uint8_t d = stableRead(p);
+    Serial.printf("  GPIO%02u: UP=%u  DOWN=%u", (unsigned)p, (unsigned)u, (unsigned)d);
+    if (u == 1 && d == 0) Serial.print("  [follows weak pull]");
+    else if (u == 0 && d == 0) Serial.print("  [held LOW / load]");
+    else if (u == 1 && d == 1) Serial.print("  [held HIGH / load]");
+    else Serial.print("  [unstable/indeterminate]");
+    Serial.println();
+  }
+  neutralise();
+}
+
+void pairPinTest() {
+  Serial.println("\nPAIR TEST (one weak pull UP, the other weak pull DOWN):");
+  Serial.println("  Shorted/coupled pins may read alike even with opposing weak pulls.");
+  Serial.println("  A SUSPECT result is NOT proof; absence is NOT proof of isolation.");
+  for (size_t i = 0; i < kCount; ++i) {
+    for (size_t j = i + 1; j < kCount; ++j) {
+      const uint8_t a = kPins[i];
+      const uint8_t b = kPins[j];
+      neutralise();
+      pinMode(a, INPUT_PULLUP);
+      pinMode(b, INPUT_PULLDOWN);
+      delay(25);
+      const uint8_t a1 = stableRead(a);
+      const uint8_t b1 = stableRead(b);
+      neutralise();
+      pinMode(a, INPUT_PULLDOWN);
+      pinMode(b, INPUT_PULLUP);
+      delay(25);
+      const uint8_t a2 = stableRead(a);
+      const uint8_t b2 = stableRead(b);
+
+      const bool expected = (a1 == 1 && b1 == 0 && a2 == 0 && b2 == 1);
+      const bool sameBoth = (a1 == b1 && a2 == b2);
+      if (!expected) {
+        Serial.printf("  %u-%u: Aup/Bdown=%u/%u, Adown/Bup=%u/%u => %s\n",
+                      (unsigned)a, (unsigned)b,
+                      (unsigned)a1, (unsigned)b1, (unsigned)a2, (unsigned)b2,
+                      sameBoth ? "SUSPECT coupling; check with meter" : "INDETERMINATE");
+      }
+    }
+  }
+  neutralise();
+  Serial.println("  Unlisted pairs behaved independently under weak pulls.");
+}
 
 void setup() {
   Serial.begin(115200);
   delay(1500);
-  Serial.println("\nWD_S3_DISPLAY_ONLY_TEST_V1");
-  Serial.printf("SPI SCK=%d MOSI=%d CS=%d DC=%d RST=%d BUSY=%d\n",
-                PIN_SCK, PIN_MOSI, PIN_CS, PIN_DC, PIN_RST, PIN_BUSY);
-  pinMode(PIN_BUSY, INPUT);
-  Serial.printf("BUSY before init=%d\n", digitalRead(PIN_BUSY));
-  SPI.begin(PIN_SCK, -1, PIN_MOSI, PIN_CS);
-
-  Serial.println("DISPLAY INIT (short 2 ms reset)");
-  display.init(115200, true, 2, false);
-  display.setRotation(0);
-  display.setFullWindow();
-
-  Serial.println("DISPLAY FIRSTPAGE");
-  display.firstPage();
-  do {
-    display.fillScreen(GxEPD_WHITE);
-    display.drawRect(2, 2, 796, 476, GxEPD_BLACK);
-    display.fillRect(20, 20, 350, 95, GxEPD_BLACK);
-    display.fillRect(390, 20, 380, 95, GxEPD_RED);
-    display.setTextColor(GxEPD_BLACK);
-    display.setTextSize(4);
-    display.setCursor(30, 205);
-    display.print("WD DISPLAY TEST");
-    display.setTextSize(3);
-    display.setCursor(30, 270);
-    display.print("S3: 7 8 9 10 11 12");
-    display.setCursor(30, 335);
-    display.print("Relay not required");
-  } while (display.nextPage());
-  Serial.println("DISPLAY NEXT_PAGE COMPLETE");
-  display.hibernate();
-  Serial.println("DISPLAY HIBERNATE COMPLETE");
+  Serial.println("\nWD_S3_PASSIVE_GPIO_DIAGNOSTIC_V1");
+  Serial.println("NO SPI / NO DISPLAY COMMANDS / NO GPIO OUTPUTS");
+  Serial.println("HAT should be disconnected at eight-wire plug for reliable isolation tests.");
+  neutralise();
 }
 
-void loop() { delay(1000); }
+void loop() {
+  singlePinTest();
+  pairPinTest();
+  Serial.println("\nCycle complete. Next measurement in 15 seconds.");
+  delay(15000);
+}
