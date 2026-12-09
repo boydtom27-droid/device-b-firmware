@@ -13,7 +13,7 @@
 #include <Fonts/FreeMono9pt7b.h>
 #include <string.h>
 
-#define BUILD_VERSION "WD_S3_PARTNER_PROMPT_RIGHT_PINS_V2"
+#define BUILD_VERSION "WD_S3_PARTNER_PROMPT_RESET2MS_V3"
 
 // ESP32-S3 salvaged from the Pocket Device: keep its existing physical wires.
 // The display-control pins below match the Pocket Device firmware exactly.
@@ -441,7 +441,7 @@ bool drawWallAlarmScreen(const WallEvent &ev) {
   refreshInProgress = true;
   displayBusyPhase = true;
   displayWake();
-  display.init();
+  display.init(115200, true, 2, false); // EXACT working standalone 2 ms reset, Waveshare reset circuit
   delay(300);
   display.setFullWindow();
   display.firstPage();
@@ -1574,8 +1574,9 @@ bool updateDisplayFromRenderOps() {
   Serial.println(renderOpCount);
 
   displayWake();
-  Serial.println("DISPLAY INIT");
-  display.init();
+  Serial.printf("DISPLAY BUSY before init=%d\n", digitalRead(BUSY));
+  Serial.println("DISPLAY INIT (Waveshare short RST 2 ms)");
+  display.init(115200, true, 2, false); // EXACT working standalone 2 ms reset, Waveshare reset circuit
   delay(300);
 
   // Do not perform an external BUSY wait before firstPage().
@@ -1918,6 +1919,7 @@ void setup() {
   // GxEPD2 receives CS/DC/RST/BUSY in its constructor, but clock and data
   // come from the SPI bus. Initialise them explicitly as in the PD firmware.
   // ESP32-S3 variant defaults are often already 12/11, but not guaranteed.
+  pinMode(BUSY, INPUT); // match confirmed-working standalone test; no pull resistor
   SPI.begin(EPD_SCK, -1, EPD_MOSI, CS);
   Serial.printf("WD SPI SCK=%d MOSI=%d CS=%d DC=%d RST=%d BUSY=%d\n",
                 EPD_SCK, EPD_MOSI, CS, DC, RST, BUSY);
