@@ -1,100 +1,122 @@
 /*
-  ESP32-S3 + Waveshare 2.13-inch monochrome e-Paper HAT V4
-  NATIVE PANEL + MATCHING HAT TEST, NOT A 7.5-INCH TEST.
+  WD / ESP32-S3 standalone Waveshare 7.5-inch BLACK/WHITE/RED display test.
+  No Wi-Fi, relay, HTTP requests, alarms, or haptic outputs.
 
-  Library: GxEPD2 by Jean-Marc Zingg + Adafruit GFX
-  Display class: GxEPD2_213_B74 (SSD1680 / 122x250 V4-compatible)
-  SPI mode: 4-wire (BS = 0)
+  IMPORTANT:
+    This sketch DOES NOT establish electrical compatibility of a donor HAT.
+    Only run after the 7.5-inch panel's FPC power-rail connections and
+    driver power circuitry have been verified against the panel datasheet.
+    An incompatible donor HAT can damage the panel despite correct code.
 
-  Original soldered Pocket Device wiring:
-   HAT BUSY -> GPIO7       HAT RST -> GPIO8
-   HAT DC   -> GPIO9       HAT CS  -> GPIO10
-   HAT DIN  -> GPIO11      HAT CLK -> GPIO12
-   HAT VCC  -> 3V3         HAT GND -> GND
+  Pins: inherited from the successfully tested Pocket Device wiring
+    BUSY GPIO7       RST GPIO8       DC GPIO9        CS GPIO10
+    MOSI GPIO11      SCK GPIO12      3V3 -> HAT VCC  GND -> HAT GND
 
-  GPIO14 refresh button, haptic GPIO4/2/21 are not used here.
-  No Wi-Fi or relay requests. Performs ONE full refresh on startup.
-  Do not connect the 7.5-inch panel to the 2.13-inch HAT for this test.
+  Waveshare HAT 4-wire SPI: BS=0.
+  Driver: GxEPD2_750c_Z08 (same as existing WD firmware).
+  Optional external HAT PWR/EN not driven here; donor 2.13 HAT has no PWR pin.
+
+  One refresh on each ESP reset, then hibernate. No automatic re-refresh.
+  Serial at 115200. ESP32-S3 USB CDC On Boot should be enabled for USB logging.
+
+  Arduino dependencies:
+    GxEPD2 by Jean-Marc Zingg
+    Adafruit GFX Library
 */
 
 #include <Arduino.h>
 #include <SPI.h>
-#include <GxEPD2_BW.h>
+#include <GxEPD2_3C.h>
 
-constexpr int PIN_BUSY = 7;
-constexpr int PIN_RST  = 8;
-constexpr int PIN_DC   = 9;
-constexpr int PIN_CS   = 10;
-constexpr int PIN_MOSI = 11;
-constexpr int PIN_SCK  = 12;
+static constexpr int EPD_BUSY = 7;
+static constexpr int EPD_RST  = 8;
+static constexpr int EPD_DC   = 9;
+static constexpr int EPD_CS   = 10;
+static constexpr int EPD_MOSI = 11;
+static constexpr int EPD_SCK  = 12;
 
-GxEPD2_BW<GxEPD2_213_B74, GxEPD2_213_B74::HEIGHT> display(
-    GxEPD2_213_B74(PIN_CS, PIN_DC, PIN_RST, PIN_BUSY));
+// Full-height buffer: ESP32-S3 with PSRAM, as used by existing WD sketch.
+GxEPD2_3C<GxEPD2_750c_Z08, GxEPD2_750c_Z08::HEIGHT> display(
+  GxEPD2_750c_Z08(EPD_CS, EPD_DC, EPD_RST, EPD_BUSY));
 
-void renderTestPage()
-{
+static void drawTestPattern() {
   const int16_t w = display.width();
   const int16_t h = display.height();
+
   display.fillScreen(GxEPD_WHITE);
-  display.drawRect(1, 1, w - 2, h - 2, GxEPD_BLACK);
-  display.fillRect(7, 7, 55, 23, GxEPD_BLACK);
-  display.setTextColor(GxEPD_WHITE);
-  display.setTextSize(2);
-  display.setCursor(12, 11);
-  display.print("PASS");
+  display.drawRect(3, 3, w - 6, h - 6, GxEPD_BLACK);
+
+  // Large blocks make black, white, and red operation easy to distinguish.
+  display.fillRect(20, 22, w / 2 - 30, 96, GxEPD_BLACK);
+  display.fillRect(w / 2 + 10, 22, w / 2 - 30, 96, GxEPD_RED);
+  display.drawRect(20, 22, w / 2 - 30, 96, GxEPD_BLACK);
+  display.drawRect(w / 2 + 10, 22, w / 2 - 30, 96, GxEPD_BLACK);
+
   display.setTextColor(GxEPD_BLACK);
+  display.setTextSize(4);
+  display.setCursor(28, 190);
+  display.print("7.5 INCH B TEST");
   display.setTextSize(2);
-  display.setCursor(70, 11);
-  display.print("2.13 V4");
-  display.setTextSize(1);
-  display.setCursor(10, 46);
-  display.print("ESP32-S3   GxEPD2_B74");
-  display.setCursor(10, 59);
-  display.print("BUSY7 RST8 DC9 CS10");
-  display.setCursor(10, 72);
-  display.print("DIN11 CLK12");
-  // Alternating vertical bars make stuck/shifted pixel data obvious.
-  for (int16_t x = 12; x < w - 12; x += 16)
-    display.fillRect(x, 94, 8, 12, GxEPD_BLACK);
-  display.drawLine(12, h - 12, w - 12, h - 12, GxEPD_BLACK);
+  display.setCursor(28, 253);
+  display.print("ESP32-S3  /  OFFLINE");
+  display.setCursor(28, 288);
+  display.print("CLK12 DIN11 CS10 DC9 RST8 BUSY7");
+  display.setCursor(28, 323);
+  display.print("BLACK / RED / WHITE");
+
+  // 1-pixel lines expose missing columns or unexpected offsets.
+  for (int x = 28; x < w - 28; x += 36) {
+    display.drawLine(x, 385, x, 432, (x / 36) % 2 == 0 ? GxEPD_BLACK : GxEPD_RED);
+  }
+  display.drawLine(22, 447, w - 22, 447, GxEPD_BLACK);
 }
 
-void setup()
-{
+void setup() {
   Serial.begin(115200);
-  delay(1500);
+  delay(1700); // allow Android USB serial monitor to attach
   Serial.println();
-  Serial.println("WD_S3_213_V4_NATIVE_TEST_V1");
-  Serial.printf("SPI SCK=%d MOSI=%d CS=%d DC=%d RST=%d BUSY=%d\n",
-                PIN_SCK, PIN_MOSI, PIN_CS, PIN_DC, PIN_RST, PIN_BUSY);
-  pinMode(PIN_BUSY, INPUT);
-  Serial.printf("BUSY before init: %d (not a functional test by itself)\n",
-                digitalRead(PIN_BUSY));
-  SPI.begin(PIN_SCK, -1, PIN_MOSI, PIN_CS);
+  Serial.println("WD_S3_7IN5B_STANDALONE_TEST_V2");
+  Serial.println("OFFLINE: no network, no relay, no alarms, one refresh only");
+  Serial.printf("GPIO: SCK=%d MOSI=%d CS=%d DC=%d RST=%d BUSY=%d\n",
+                EPD_SCK, EPD_MOSI, EPD_CS, EPD_DC, EPD_RST, EPD_BUSY);
 
-  // 2ms reset pulse is used for Waveshare HATs with reset-conditioning circuits.
-  // The library's serial diagnostics report display/controller BUSY waits.
-  Serial.println("Display init (2 ms RST) ...");
+  // Leave unrelated GPIOs (GPIO14 button and GPIO4/2/21 haptics) untouched.
+  pinMode(EPD_BUSY, INPUT); // no imposed internal pull-up/down
+  Serial.printf("BUSY before init: %d (not proof of panel communication)\n",
+                digitalRead(EPD_BUSY));
+
+  SPI.begin(EPD_SCK, -1, EPD_MOSI, EPD_CS); // no MISO used
+  Serial.println("SPI initialised; display init next");
+
+  // Short reset pulse for HATs with on-board reset conditioning.
   display.init(115200, true, 2, false);
-  display.setRotation(1);    // Landscape, nominal 250x122 visible pixels
+  display.setRotation(0); // 800 x 480 landscape
   display.setFullWindow();
-  Serial.printf("Canvas dimensions: %d x %d\n", display.width(), display.height());
+  Serial.printf("Canvas: %d x %d\n", display.width(), display.height());
+  Serial.println("Full black/red/white refresh START");
+  Serial.flush();
 
-  Serial.println("Full refresh starting ...");
-  uint32_t start = millis();
+  const uint32_t started_ms = millis();
   display.firstPage();
   do {
-    renderTestPage();
+    drawTestPattern();
   } while (display.nextPage());
-  uint32_t elapsed = millis() - start;
-  Serial.printf("Full refresh sequence returned after %lu ms\n",
-                static_cast<unsigned long>(elapsed));
+  const uint32_t elapsed_ms = millis() - started_ms;
+  Serial.printf("Full refresh API returned after %lu ms\n",
+                static_cast<unsigned long>(elapsed_ms));
+  Serial.printf("BUSY after refresh: %d\n", digitalRead(EPD_BUSY));
+
+  if (elapsed_ms < 1000) {
+    Serial.println("WARNING: implausibly fast 7.5-inch refresh; controller/power/BUSY may be inactive.");
+  }
+  // The API may also return after a BUSY timeout without physical refresh.
+  Serial.println("Check actual panel for black/red/white image; logs alone are not proof.");
+
   display.hibernate();
-  Serial.printf("Hibernate complete. BUSY currently %d\n", digitalRead(PIN_BUSY));
-  Serial.println("One-shot test complete. Reset the ESP to repeat.");
+  Serial.printf("Hibernate complete; BUSY=%d\n", digitalRead(EPD_BUSY));
+  Serial.println("DONE. No more display commands until reset.");
 }
 
-void loop()
-{
-  delay(1000);
+void loop() {
+  delay(2000);
 }
